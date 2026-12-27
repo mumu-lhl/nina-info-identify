@@ -123,7 +123,9 @@ uv run nina benchmark run
 
 **外部 Benchmark 暴露的关键发现（HYBRID 在 `fbs_zh_sms` 14 类上的召回率）**：
 - 高召回类别（**91%–99.7%**）：`FR:Phishing(Other)` 99.7%、`FR:Financial` 99.4%、`AD:Loan` 99.3%、`IL:Fake_ID_and_invoice` 99.2%、`IL:Political_propaganda` 98.6%、`IL:Gambling` 98.4%、`IL:Escort_service` 98.2%、`AD:Real_estate` 97.8%、`AD:Retail` 94.0%、`AD:Other` 91.4%。
-- **最大盲区**：**`FR:Phishing(Bank)`（n=1,900）仅 `23.6%`**——因为银行钓鱼短信刻意模仿官方通知口吻（与正常通知类 SMS 高度重合），后续最值得针对性补充银行钓鱼/仿冒通知训练样本。
+- **最大盲区**：**`FR:Phishing(Bank)`（n=1,900）仅 `23.6%`**——因为银行钓鱼短信刻意模仿官方通知口吻，与训练集中的正常通知短信重合度极高。
+- **负结果记录（`--profile chifraud --max-per-source-label 20000 --max-chars 1500`）**：引入 `ChiFraud` 后，`ling_spam` F1 升至 **`0.9306`**（P `0.9170`）、`ccs_promo_boundary` 误标降至 `56.4%`，但因 `ChiFraud` 的正常类含大量金融/银行新闻，叠加阈值升至 `0.6409`，导致 `fbs_zh_sms` 召回跌至 **`0.6083`**（`FR:Phishing(Bank)` 跌至 `11.5%`）。因此**默认模型仍保留 `--profile default` 的 HYBRID（`20261227T162742Z_logreg_hybrid`）**，`chifraud` 仅作为可选实验档保留。
+- **Zig v3 加速实测**：在 156,546 条（`max_chars=1500`）上，`zh_norm` **`1.1s`**（相对 Python `opencc` **55×**，逐条一致率 **100%**）、`zig_tfidf` **`12.1s`**、`pinyin` 通道 **`18.2s`**（其中 Zig 转换本身仅 `< 0.5s`，相对 Python `pypinyin` **241×**）、`potion-128M` 编码 **`25.0s`**。
 
 ## 反馈闭环与目标域阈值重标定
 

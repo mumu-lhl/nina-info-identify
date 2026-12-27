@@ -155,6 +155,31 @@ def _compute_fingerprint(kept: list[DatasetRecord]) -> str:
     return h.hexdigest()[:16]
 
 
+def cap_per_source_label(
+    records: list[DatasetRecord],
+    max_per_source_label: int,
+    *,
+    seed: int = 42,
+) -> tuple[list[DatasetRecord], int]:
+    """Deterministically downsample oversized (source, label) strata."""
+    if max_per_source_label <= 0:
+        return records, 0
+    buckets: dict[tuple[str, str], list[DatasetRecord]] = defaultdict(list)
+    for rec in records:
+        buckets[(rec.source, rec.label)].append(rec)
+    rng = random.Random(seed)
+    kept: list[DatasetRecord] = []
+    dropped = 0
+    for key in sorted(buckets):
+        items = list(buckets[key])
+        if len(items) > max_per_source_label:
+            rng.shuffle(items)
+            dropped += len(items) - max_per_source_label
+            items = items[:max_per_source_label]
+        kept.extend(items)
+    return kept, dropped
+
+
 def prepare_task_datasets(
     task: TaskConfig,
     *,
@@ -163,6 +188,7 @@ def prepare_task_datasets(
     processed_root: Path = Path("data/processed"),
     val_ratio: float = 0.1,
     test_ratio: float = 0.1,
+    max_per_source_label: int = 0,
     seed: int = 42,
     force_download: bool = False,
     log: Any = print,
@@ -201,9 +227,11 @@ def prepare_task_datasets(
         log(f"  -> parsed {count:,} valid records")
 
     kept, dropped_dups, dropped_conflicts = deduplicate_records(all_records)
+    kept, dropped_cap = cap_per_source_label(kept, max_per_source_label, seed=seed)
     log(
         f"[dedup] raw={len(all_records):,} kept={len(kept):,} "
         f"duplicates={dropped_dups:,} label_conflicts={dropped_conflicts:,}"
+        + (f" capped={dropped_cap:,}" if dropped_cap else "")
     )
 
     splits = stratified_split(kept, val_ratio=val_ratio, test_ratio=test_ratio, seed=seed)

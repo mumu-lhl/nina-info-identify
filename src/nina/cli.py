@@ -63,6 +63,7 @@ def _cmd_prepare(args: argparse.Namespace) -> int:
         processed_root=Path(args.processed_dir),
         val_ratio=args.val_ratio,
         test_ratio=args.test_ratio,
+        max_per_source_label=args.max_per_source_label,
         seed=args.seed,
         force_download=args.force,
     )
@@ -359,6 +360,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--processed-dir", default="data/processed")
     p_prep.add_argument("--val-ratio", type=float, default=0.1)
     p_prep.add_argument("--test-ratio", type=float, default=0.1)
+    p_prep.add_argument(
+        "--max-per-source-label",
+        type=int,
+        default=0,
+        help="Optional cap per (source, label) stratum to balance huge datasets (0 = no cap).",
+    )
     p_prep.add_argument("--seed", type=int, default=42)
     p_prep.add_argument("--force", action="store_true", help="Re-download raw files.")
     p_prep.set_defaults(func=_cmd_prepare)
