@@ -48,12 +48,13 @@ class HybridPipeline:
             t[: self.max_chars] if self.max_chars > 0 and len(t) > self.max_chars else t
             for t in texts
         ]
-        work = normalize_zh_batch(clipped, n_jobs=1) if self.use_zh_norm else clipped
+        workers = -1 if len(clipped) >= 4000 else 1
+        work = normalize_zh_batch(clipped, n_jobs=workers) if self.use_zh_norm else clipped
         blocks: list[Any] = []
         if self.sparse_vectorizer is not None:
             blocks.append(self.sparse_vectorizer.transform(work))
         if self.use_pinyin and self.pinyin_vectorizer is not None:
-            py_texts = pinyin_batch(work, n_jobs=1)
+            py_texts = pinyin_batch(work, n_jobs=workers)
             blocks.append(self.pinyin_vectorizer.transform(py_texts))
         if self.model2vec_name:
             emb = encode_model2vec(

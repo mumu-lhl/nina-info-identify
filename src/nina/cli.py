@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 
+from nina.benchmark import prepare_external_benchmarks, run_benchmarks
 from nina.datasets.prepare import load_jsonl, prepare_task_datasets
 from nina.datasets.registry import list_dataset_specs
 from nina.eval import binary_metrics, evaluate_predictions, select_recommended_threshold
@@ -253,6 +254,32 @@ def _cmd_feedback(args: argparse.Namespace) -> int:
     raise ValueError(f"Unknown feedback action: {action!r}")
 
 
+def _cmd_benchmark(args: argparse.Namespace) -> int:
+    action = args.bench_action
+    if action == "prepare":
+        summary = prepare_external_benchmarks(
+            raw_root=Path(args.raw_dir),
+            bench_root=Path(args.bench_dir),
+            force=args.force,
+        )
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
+    if action == "run":
+        run_dir = _resolve_run_dir(args)
+        suites = (
+            tuple(x.strip() for x in args.suites.split(",") if x.strip()) if args.suites else None
+        )
+        res = run_benchmarks(
+            run_dir,
+            bench_root=Path(args.bench_dir),
+            suites=suites,
+            threshold=args.threshold,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    raise ValueError(f"Unknown benchmark action: {action!r}")
+
+
 def _cmd_calibrate(args: argparse.Namespace) -> int:
     run_dir = _resolve_run_dir(args)
     predictor = NinaPredictor.from_run(run_dir)
@@ -486,6 +513,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_fb_apply.add_argument("--max-f1-drop", type=float, default=0.005)
     p_fb_apply.add_argument("--min-precision-floor", type=float, default=0.96)
     p_fb_apply.set_defaults(func=_cmd_feedback)
+
+    p_bench = sub.add_parser("benchmark", help="Prepare and run held-out external benchmarks.")
+    p_bench_sub = p_bench.add_subparsers(dest="bench_action", required=True)
+
+    p_b_prep = p_bench_sub.add_parser("prepare", help="Download external benchmark suites.")
+    p_b_prep.add_argument("--raw-dir", default="data/raw")
+    p_b_prep.add_argument("--bench-dir", default="data/benchmarks")
+    p_b_prep.add_argument("--force", action="store_true")
+    p_b_prep.set_defaults(func=_cmd_benchmark)
+
+    p_b_run = p_bench_sub.add_parser("run", help="Evaluate a trained run on external benchmarks.")
+    p_b_run.add_argument("--task", default="spam")
+    p_b_run.add_argument("--run", help="Specific run directory (defaults to latest).")
+    p_b_run.add_argument("--artifacts-dir", default="artifacts")
+    p_b_run.add_argument("--bench-dir", default="data/benchmarks")
+    p_b_run.add_argument("--suites", help="Comma-separated benchmark suite names.")
+    p_b_run.add_argument("--threshold", type=float, default=None)
+    p_b_run.set_defaults(func=_cmd_benchmark)
 
     p_cal = sub.add_parser("calibrate", help="Recalibrate threshold on target-domain JSONL.")
     p_cal.add_argument("--task", default="spam")

@@ -86,7 +86,62 @@ uv run nina predict --file messages.jsonl --json
 | `olivi9_zh_chat` | 11,731 | 0.8972 | 0.4259 | 0.5776 | 0.859958 |
 | `trec06c` | 32,419 | 0.6813 | 0.9085 | 0.7786 | 0.744678 |
 
-> 跨源泛化数据清晰表明：域内效果极好（F1 0.98），但面对**全新领域的中文群聊/谐音广告（`olivi9_zh_chat`）**或**年代差异大的语料（`trec06c`）**时召回率明显下降——后续若要进一步提升，最值得引入真实目标场景样本，或接入多语言句向量（ONNX / `llama-server`）后端。
+> 跨源泛化数据清晰表明：域内效果极好（F1 0.98），但面对**全新领域的中文群聊/谐音广告（`olivi9_zh_chat`）**或**年代差异大的语料（`trec06c`）**时召回率明显下降。
+
+## 进阶实验：Zig 真 TF-IDF / 繁简与拼音 / `model2vec` 语义融合 / 外部 Benchmark
+
+安装可选增强依赖（Python 3.15.3 均已验证预编译 wheel）：
+
+```bash
+uv sync --extra zh --extra semantic
+uv run nina build-native
+```
+
+**受控 A/B 对比（`logreg`，目标 `Precision >= 0.98`）**：
+
+| 方案 | 向量化耗时 | 测试集 F1 | PR-AUC | `ccs_zh_sms` LOSO F1 | `olivi9_zh_chat` LOSO F1 | `trec06c` LOSO PR-AUC | 模型大小 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `zig_tfidf`（`char 2-4`，`min_df=3`，200k） | **14.8s** | 0.9722 | 0.996218 | 0.6405 | 0.5299 | 0.8909 | **2.23 MiB** |
+| `+ zh_norm + pinyin + sqrt 加权` | 16.5s | **0.9776** | 0.997306 | 0.7384 | 0.5714 | **0.9135** | 2.92 MiB |
+| 纯 `model2vec`（无稀疏特征） | 115.2s | 0.5539 | 0.940506 | 0.5867 | 0.3647 | 0.8258 | <0.01 MiB |
+| **HYBRID 全融合（`+ model2vec`，`w=1.5`）** | 缓存复用 | 0.9758 | **0.997395** | **0.8454**（+20.5%） | **0.7427**（+21.3%） | 0.8777 | **2.92 MiB** |
+
+**独立外部 Benchmark 横评（26,054 条零泄漏样本，永不进训练）**：
+
+```bash
+uv run nina benchmark prepare
+uv run nina benchmark run
+```
+
+| 模型 | `ling_spam`（EN 邮件，n=2,605） | `fbs_zh_sms`（14 类中文伪基站，n=14,074） | `ccs_promo_boundary`（营销边界，n=9,375） |
+| --- | --- | ---: | ---: |
+| `tfidf linear_svc_cal`（旧基线） | P `0.6651` / R `0.9815` / F1 `0.7929` / PR-AUC `0.9573` | 召回 `0.7831` | 标记垃圾 `0.6611` |
+| `zig_tfidf logreg` | P `0.6882` / R `0.9838` / F1 `0.8099` / PR-AUC `0.9700` | 召回 `0.7674` | 标记垃圾 `0.6421` |
+| `zig_tfidf + zh_norm + pinyin + sqrt` | P `0.7302` / R `0.9815` / F1 `0.8374` / PR-AUC `0.9797` | 召回 `0.7927` | 标记垃圾 `0.7485` |
+| 纯 `model2vec` | P `1.0000` / R `0.2794` / F1 `0.4368` / PR-AUC `0.9226` | 召回 `0.2388` | 标记垃圾 `0.2438` |
+| **HYBRID 全融合** | **P `0.8668` / R `0.9769` / F1 `0.9186`（+12.6%） / PR-AUC `0.9864`** | **召回 `0.8021`** | 标记垃圾 `0.7076` |
+
+**外部 Benchmark 暴露的关键发现（HYBRID 在 `fbs_zh_sms` 14 类上的召回率）**：
+- 高召回类别（**91%–99.7%**）：`FR:Phishing(Other)` 99.7%、`FR:Financial` 99.4%、`AD:Loan` 99.3%、`IL:Fake_ID_and_invoice` 99.2%、`IL:Political_propaganda` 98.6%、`IL:Gambling` 98.4%、`IL:Escort_service` 98.2%、`AD:Real_estate` 97.8%、`AD:Retail` 94.0%、`AD:Other` 91.4%。
+- **最大盲区**：**`FR:Phishing(Bank)`（n=1,900）仅 `23.6%`**——因为银行钓鱼短信刻意模仿官方通知口吻（与正常通知类 SMS 高度重合），后续最值得针对性补充银行钓鱼/仿冒通知训练样本。
+
+## 反馈闭环与目标域阈值重标定
+
+```bash
+# 推理时记录灰区不确定样本（默认 score in [0.25, 0.75]）
+uv run nina predict --text "..." --log-grayzone
+
+# 手动记录用户纠错
+uv run nina feedback add --text "新的诈骗暗语..." --label spam --note "漏报"
+uv run nina feedback list
+
+# 合并用户纠错并用 zig_tfidf 快速重训；通过固定验证/测试门禁后才原子切换 latest.json
+uv run nina feedback apply --vectorizer zig_tfidf --backend logreg
+
+# 免重训：用少量目标域标注样本重标定阈值
+uv run nina calibrate --file target_domain.jsonl --target-name my_group --save
+uv run nina predict --text "..." --source my_group
+```
 
 ## Python API
 
