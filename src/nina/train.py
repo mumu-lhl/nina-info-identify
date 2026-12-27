@@ -136,6 +136,8 @@ def _load_or_build_features(
         word_ngram_range=word_ngram_range,
         hashing_features=hashing_features,
         min_df=min_df,
+        max_chars=max_chars,
+        n_jobs=n_jobs,
     )
     x_train_mat, x_val_mat, x_test_mat = fit_transform_splits(
         vectorizer,

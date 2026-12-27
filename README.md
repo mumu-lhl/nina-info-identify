@@ -30,6 +30,11 @@ uv run nina train --task spam --cross-source
 # 更快实验：启用多核并行 HashingVectorizer + 收紧 n-gram/长度（结果自动缓存到 data/cache/）
 uv run nina train --task spam --vectorizer hashing --char-ngram 2,3 --max-chars 3000
 
+# 最快：编译并使用可选 Zig 底层加速库（46 KB 纯 C ABI .so，零 Python 3.15 ABI 依赖）
+uv run nina build-native
+uv run nina train --task spam --vectorizer zig_hashing --char-ngram 2,4
+uv run nina train --task spam --vectorizer zig_hashing --char-ngram 2,3 --max-chars 3000
+
 # 查看评估报告与典型误判样本
 uv run nina eval --task spam
 uv run nina errors --task spam --limit 15
@@ -62,10 +67,12 @@ uv run nina predict --file messages.jsonl --json
 
 **向量化与缓存加速对比**：
 
-| 向量化方案 | 首次耗时 | 缓存命中 | 测试集 F1 | PR-AUC | 模型大小 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `tfidf`（`char 2-4`，全长） | 166.5s | —（同样走缓存） | **0.9802** | **0.997563** | **6.09 MiB** |
-| `hashing`（`char 2-3`，`max_chars=3000`，4 核并行） | **19.6s**（快 8.5×） | **0.23s**（快 720×） | 0.9751 | 0.997190 | 17.88 MiB |
+| 向量化方案 | 配置 | 训练集 `nnz` | 首次耗时 | 缓存命中 | 测试集 F1 | PR-AUC | 模型大小 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tfidf`（sklearn） | `char 2-4`，全长 | 75.9M | 166.5s | —（支持缓存） | **0.9802** | **0.997563** | **6.09 MiB** |
+| `hashing`（sklearn 4 核并行） | `char 2-3`，`max_chars=3000` | 62.0M | 19.6s（快 8.5×） | **0.23s** | 0.9751 | 0.997190 | 17.88 MiB |
+| `zig_hashing`（Zig 0.17 `.so`） | `char 2-4`，全长 | **107.6M** | **9.4s**（快 17.7×） | 1.6s | 0.9760 | 0.997296 | 18.34 MiB |
+| `zig_hashing`（Zig 0.17 `.so`） | `char 2-3`，`max_chars=3000` | 62.0M | **5.5s**（快 30.3× / 3.6× vs 并行 sklearn） | 0.3s | 0.9758 | 0.997227 | 17.87 MiB |
 
 **留一来源泛化评估（LOSO，模拟完全未见数据来源）**：
 

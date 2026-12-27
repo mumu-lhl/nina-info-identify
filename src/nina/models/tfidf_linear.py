@@ -17,8 +17,10 @@ from sklearn.naive_bayes import ComplementNB
 from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.svm import LinearSVC
 
+from nina.models.zig_vec import ZigHashingVectorizer
+
 SUPPORTED_BACKENDS = ("logreg", "linear_svc_cal", "complement_nb", "sgd_logreg")
-SUPPORTED_VECTORIZERS = ("tfidf", "hashing")
+SUPPORTED_VECTORIZERS = ("tfidf", "hashing", "zig_hashing")
 
 
 def build_vectorizer(
@@ -30,13 +32,17 @@ def build_vectorizer(
     word_ngram_range: tuple[int, int] = (1, 2),
     hashing_features: int = 2**19,
     min_df: int = 3,
+    max_chars: int = 0,
+    n_jobs: int = -1,
 ) -> FeatureUnion | Pipeline:
-    """Create a pure-sklearn multilingual char + word vectorizer.
+    """Create a pure-sklearn or Zig-accelerated multilingual char + word vectorizer.
 
     Supports:
       - ``tfidf``: dual TfidfVectorizer (interpretable vocab for top_features).
       - ``hashing``: dual HashingVectorizer + TfidfTransformer (no vocab dict,
         low RAM, parallelizable transform across CPU cores).
+      - ``zig_hashing``: multi-threaded Zig Wyhash UTF-8 n-gram CSR hasher +
+        TfidfTransformer (fastest, zero Python GIL bottleneck).
     """
     if vectorizer_kind == "tfidf":
         return FeatureUnion(
@@ -104,6 +110,25 @@ def build_vectorizer(
         return Pipeline(
             steps=[
                 ("hash", union),
+                ("tfidf", TfidfTransformer(sublinear_tf=True)),
+            ]
+        )
+    if vectorizer_kind == "zig_hashing":
+        char_features = hashing_features
+        word_features = max(2**16, hashing_features // 2)
+        return Pipeline(
+            steps=[
+                (
+                    "hash",
+                    ZigHashingVectorizer(
+                        char_ngram_range=char_ngram_range,
+                        word_ngram_range=word_ngram_range,
+                        char_features=char_features,
+                        word_features=word_features,
+                        max_chars=max_chars,
+                        n_jobs=n_jobs,
+                    ),
+                ),
                 ("tfidf", TfidfTransformer(sublinear_tf=True)),
             ]
         )

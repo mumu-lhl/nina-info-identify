@@ -12,6 +12,7 @@ from nina.datasets.prepare import load_jsonl, prepare_task_datasets
 from nina.datasets.registry import list_dataset_specs
 from nina.eval import evaluate_predictions
 from nina.models.tfidf_linear import SUPPORTED_BACKENDS, SUPPORTED_VECTORIZERS
+from nina.models.zig_vec import build_zig_library, is_zig_available
 from nina.predict import NinaPredictor, resolve_latest_run
 from nina.tasks import get_task, list_tasks
 from nina.train import train_task
@@ -159,6 +160,12 @@ def _cmd_errors(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_build_native(_args: argparse.Namespace) -> int:
+    out = build_zig_library()
+    print(f"Built {out} (available={is_zig_available()})")
+    return 0
+
+
 def _cmd_info(args: argparse.Namespace) -> int:
     run_dir = _resolve_run_dir(args)
     print((run_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -203,7 +210,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--vectorizer",
         default="tfidf",
         choices=list(SUPPORTED_VECTORIZERS),
-        help="Feature vectorizer: tfidf (interpretable) or hashing (parallel, low RAM).",
+        help="Feature vectorizer: tfidf, hashing (parallel sklearn), or zig_hashing (Zig native).",
     )
     p_train.add_argument(
         "--char-ngram",
@@ -264,6 +271,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_err.add_argument("--limit", type=int, default=15)
     p_err.set_defaults(func=_cmd_errors)
+
+    p_build = sub.add_parser("build-native", help="Compile optional Zig acceleration library.")
+    p_build.set_defaults(func=_cmd_build_native)
 
     p_info = sub.add_parser("info", help="Print manifest.json for a trained run.")
     p_info.add_argument("--task", default="spam")
