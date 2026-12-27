@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+.pytest_cache/
+.ruff_cache/
+.ty_cache/
+dist/
+build/
+*.egg-info/
+
+# Project data and trained artifacts
+data/
+artifacts/
+
+# OS / editors
+.DS_Store
+*.swp
+.vscode/
+.idea/
