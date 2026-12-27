@@ -330,6 +330,31 @@ def parse_ccs_zh_sms(spec: DatasetSpec, raw_dir: Path) -> Iterator[DatasetRecord
             yield rec
 
 
+def parse_chifraud_zh(spec: DatasetSpec, raw_dir: Path) -> Iterator[DatasetRecord]:
+    for df in spec.files:
+        path = raw_dir / df.filename
+        if not path.exists():
+            continue
+        with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+            reader = csv.DictReader(fh, delimiter="\t")
+            for idx, row in enumerate(reader):
+                raw_label = (row.get("Label_id") or "").strip()
+                if not raw_label.isdigit():
+                    continue
+                lbl = "ham" if raw_label == "0" else "spam"
+                text = row.get("Text") or ""
+                rec = _make_record(
+                    spec=spec,
+                    idx=f"{df.filename}:{idx}",
+                    text=text,
+                    label=lbl,
+                    raw_label=raw_label,
+                    meta={"category": raw_label},
+                )
+                if rec is not None:
+                    yield rec
+
+
 def parse_locuoco_email_300k(spec: DatasetSpec, raw_dir: Path) -> Iterator[DatasetRecord]:
     csv_path = raw_dir / "df.csv"
     with csv_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
@@ -384,6 +409,7 @@ PARSERS: dict[str, ParserFn] = {
     "trec06c": parse_trec06c,
     "olivi9_zh_chat": parse_olivi9_zh_chat,
     "ccs_zh_sms": parse_ccs_zh_sms,
+    "chifraud_zh": parse_chifraud_zh,
     "locuoco_email_300k": parse_locuoco_email_300k,
 }
 

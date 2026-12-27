@@ -177,6 +177,86 @@ def prepare_external_benchmarks(
     return summary
 
 
+def _score_records_cached(
+    predictor: NinaPredictor,
+    suite_name: str,
+    records: list[DatasetRecord],
+    *,
+    cache_root: Path = Path("data/cache/benchmarks"),
+) -> list[float]:
+    """Score benchmark records reusing cached zh_norm, pinyin, and model2vec features."""
+    import hashlib
+
+    from scipy.sparse import csr_matrix, hstack
+
+    from nina.models.hybrid import HybridPipeline
+    from nina.models.semantic import encode_model2vec
+    from nina.zh import normalize_zh_batch, pinyin_batch
+
+    pipe = predictor.backend._pipeline
+    if not isinstance(pipe, HybridPipeline):
+        return predictor.backend.predict_positive_scores([r.text for r in records])
+
+    texts = [
+        r.text[: pipe.max_chars] if pipe.max_chars > 0 and len(r.text) > pipe.max_chars else r.text
+        for r in records
+    ]
+    base_key = hashlib.sha256(
+        f"{suite_name}:{len(records)}:{pipe.max_chars}:{int(pipe.use_zh_norm)}".encode()
+    ).hexdigest()[:12]
+    cache_dir = cache_root / suite_name
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1) zh_norm cache
+    if pipe.use_zh_norm:
+        zn_path = cache_dir / f"zhnorm_{base_key}.json"
+        if zn_path.exists():
+            work = json.loads(zn_path.read_text(encoding="utf-8"))
+        else:
+            work = normalize_zh_batch(texts, n_jobs=-1)
+            zn_path.write_text(json.dumps(work, ensure_ascii=False), encoding="utf-8")
+    else:
+        work = texts
+
+    blocks: list[Any] = []
+    if pipe.sparse_vectorizer is not None:
+        blocks.append(pipe.sparse_vectorizer.transform(work))
+    if pipe.use_pinyin and pipe.pinyin_vectorizer is not None:
+        py_path = cache_dir / f"pinyin_{base_key}.json"
+        if py_path.exists():
+            py_texts = json.loads(py_path.read_text(encoding="utf-8"))
+        else:
+            py_texts = pinyin_batch(work, n_jobs=-1)
+            py_path.write_text(json.dumps(py_texts, ensure_ascii=False), encoding="utf-8")
+        blocks.append(pipe.pinyin_vectorizer.transform(py_texts))
+    if pipe.model2vec_name:
+        m2v_slug = hashlib.sha256(
+            f"{pipe.model2vec_name}:{pipe.embedding_max_chars}:{base_key}".encode()
+        ).hexdigest()[:12]
+        emb_path = cache_dir / f"m2v_{m2v_slug}.npy"
+        if emb_path.exists():
+            emb = np.load(emb_path)
+        else:
+            emb = encode_model2vec(
+                work,
+                model_name=pipe.model2vec_name,
+                max_chars=pipe.embedding_max_chars,
+            )
+            np.save(emb_path, emb)
+        if pipe.model2vec_weight != 1.0:
+            emb = emb * np.float32(pipe.model2vec_weight)
+        if not blocks:
+            probs = pipe.estimator.predict_proba(emb)
+            pos_idx = list(pipe.estimator.classes_).index(predictor.positive_label)
+            return [float(row[pos_idx]) for row in probs]
+        blocks.append(csr_matrix(emb, dtype=np.float32))
+
+    feats = blocks[0] if len(blocks) == 1 else hstack(blocks, format="csr", dtype=np.float32)
+    probs = pipe.estimator.predict_proba(feats)
+    pos_idx = list(pipe.estimator.classes_).index(predictor.positive_label)
+    return [float(row[pos_idx]) for row in probs]
+
+
 def run_benchmarks(
     run_dir: Path,
     *,
@@ -205,7 +285,7 @@ def run_benchmarks(
         records = load_jsonl(path)
         if not records:
             continue
-        scores = predictor.backend.predict_positive_scores([r.text for r in records])
+        scores = _score_records_cached(predictor, name, records)
         y_true = np.array(
             [1 if r.label == predictor.positive_label else 0 for r in records],
             dtype=np.int32,

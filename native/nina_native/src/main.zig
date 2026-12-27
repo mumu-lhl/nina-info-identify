@@ -1,12 +1,14 @@
 const common = @import("common.zig");
 const hashing = @import("hashing.zig");
 const tfidf = @import("tfidf.zig");
+const zh = @import("zh.zig");
 
 pub const NinaCsrResult = common.NinaCsrResult;
 pub const NinaVocabResult = common.NinaVocabResult;
+pub const NinaTextBatchResult = zh.NinaTextBatchResult;
 
 pub export fn nina_version() u32 {
-    return 2;
+    return 3;
 }
 
 pub export fn nina_free_csr(res: ?*NinaCsrResult) void {
@@ -15,6 +17,10 @@ pub export fn nina_free_csr(res: ?*NinaCsrResult) void {
 
 pub export fn nina_free_vocab(res: ?*NinaVocabResult) void {
     common.freeVocab(res);
+}
+
+pub export fn nina_free_text_batch(res: ?*NinaTextBatchResult) void {
+    zh.freeTextBatch(res);
 }
 
 pub export fn nina_hash_batch(
@@ -121,4 +127,26 @@ pub export fn nina_tfidf_transform(
         num_threads,
         out_res,
     );
+}
+
+pub export fn nina_zh_norm_batch(
+    data_ptr: ?[*]const u8,
+    data_len: usize,
+    offsets_ptr: ?[*]const u64,
+    num_docs: usize,
+    num_threads: u32,
+    out_res: ?*NinaTextBatchResult,
+) c_int {
+    return zh.zhNormBatch(data_ptr, data_len, offsets_ptr, num_docs, num_threads, out_res);
+}
+
+pub export fn nina_pinyin_batch(
+    data_ptr: ?[*]const u8,
+    data_len: usize,
+    offsets_ptr: ?[*]const u64,
+    num_docs: usize,
+    num_threads: u32,
+    out_res: ?*NinaTextBatchResult,
+) c_int {
+    return zh.pinyinBatch(data_ptr, data_len, offsets_ptr, num_docs, num_threads, out_res);
 }

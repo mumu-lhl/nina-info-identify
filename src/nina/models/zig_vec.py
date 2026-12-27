@@ -11,7 +11,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from sklearn.base import BaseEstimator, TransformerMixin
 
-_DEFAULT_LIB_PATH = Path(__file__).with_name("libnina_vec.so")
+_DEFAULT_LIB_PATH = Path(__file__).with_name("libnina_native.so")
 
 
 class _NinaCsrResult(ctypes.Structure):
@@ -33,6 +33,17 @@ class _NinaVocabResult(ctypes.Structure):
         ("idf", ctypes.POINTER(ctypes.c_float)),
         ("size", ctypes.c_uint64),
         ("cap", ctypes.c_uint64),
+    ]
+
+
+class _NinaTextBatchResult(ctypes.Structure):
+    _fields_ = [
+        ("data", ctypes.POINTER(ctypes.c_uint8)),
+        ("offsets", ctypes.POINTER(ctypes.c_uint64)),
+        ("data_len", ctypes.c_uint64),
+        ("num_docs", ctypes.c_uint64),
+        ("data_cap", ctypes.c_uint64),
+        ("offsets_cap", ctypes.c_uint64),
     ]
 
 
@@ -111,6 +122,21 @@ def _load_zig_lib(lib_path: Path | None = None) -> ctypes.CDLL:
         ]
         lib.nina_tfidf_transform.restype = ctypes.c_int
 
+    if int(lib.nina_version()) >= 3:
+        lib.nina_free_text_batch.argtypes = [ctypes.POINTER(_NinaTextBatchResult)]
+        lib.nina_free_text_batch.restype = None
+        for fn_name in ("nina_zh_norm_batch", "nina_pinyin_batch"):
+            fn = getattr(lib, fn_name)
+            fn.argtypes = [
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_uint64),
+                ctypes.c_size_t,
+                ctypes.c_uint32,
+                ctypes.POINTER(_NinaTextBatchResult),
+            ]
+            fn.restype = ctypes.c_int
+
     _LIB_CACHE[key] = lib
     return lib
 
@@ -128,9 +154,9 @@ def is_zig_available(lib_path: Path | None = None, *, min_version: int = 1) -> b
 
 
 def build_zig_library() -> Path:
-    """Compile native/nina_vec/src/main.zig into src/nina/models/libnina_vec.so."""
+    """Compile native/nina_native/src/main.zig into src/nina/models/libnina_native.so."""
     repo_root = Path(__file__).resolve().parents[3]
-    script = repo_root / "native" / "nina_vec" / "build.sh"
+    script = repo_root / "native" / "nina_native" / "build.sh"
     if not script.exists():
         raise FileNotFoundError(f"Zig build script not found at {script}")
     subprocess.run(["bash", str(script)], check=True)
@@ -231,7 +257,9 @@ def tfidf_fit_vocab(
     blob, offsets = _pack_utf8_batch(texts)
     lib = _load_zig_lib()
     if int(lib.nina_version()) < 2:
-        raise RuntimeError("libnina_vec.so v2 required for true TF-IDF. Run `nina build-native`.")
+        raise RuntimeError(
+            "libnina_native.so v2 required for true TF-IDF. Run `nina build-native`."
+        )
 
     vocab = _NinaVocabResult()
     num_threads = 0 if n_jobs <= 0 else int(n_jobs)
@@ -317,6 +345,51 @@ def tfidf_transform_csr(
         lib.nina_free_csr(ctypes.byref(res))
         raise RuntimeError(f"nina_tfidf_transform failed with error code {rc}")
     return _csr_from_result(lib, res, num_docs, vocab_size)
+
+
+def _run_zh_text_batch(fn_name: str, texts: list[str], *, n_jobs: int = -1) -> list[str]:
+    num_docs = len(texts)
+    if num_docs == 0:
+        return []
+    lib = _load_zig_lib()
+    if int(lib.nina_version()) < 3:
+        raise RuntimeError(
+            "libnina_native.so v3 required for Zig zh/pinyin. Run `nina build-native`."
+        )
+    blob, offsets = _pack_utf8_batch(texts)
+    res = _NinaTextBatchResult()
+    num_threads = 0 if n_jobs <= 0 else int(n_jobs)
+    rc = getattr(lib, fn_name)(
+        blob if blob else b"",
+        len(blob),
+        offsets.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
+        num_docs,
+        num_threads,
+        ctypes.byref(res),
+    )
+    if rc != 0:
+        lib.nina_free_text_batch(ctypes.byref(res))
+        raise RuntimeError(f"{fn_name} failed with error code {rc}")
+    try:
+        data_len = int(res.data_len)
+        out_offsets = np.ctypeslib.as_array(res.offsets, shape=(num_docs + 1,)).copy()
+        raw = bytes(np.ctypeslib.as_array(res.data, shape=(data_len,))) if data_len > 0 else b""
+    finally:
+        lib.nina_free_text_batch(ctypes.byref(res))
+    return [
+        raw[int(out_offsets[i]) : int(out_offsets[i + 1])].decode("utf-8", errors="replace")
+        for i in range(num_docs)
+    ]
+
+
+def zig_zh_norm_batch(texts: list[str], *, n_jobs: int = -1) -> list[str]:
+    """Convert traditional Chinese to simplified and fold evasion symbols via Zig."""
+    return _run_zh_text_batch("nina_zh_norm_batch", texts, n_jobs=n_jobs)
+
+
+def zig_pinyin_batch(texts: list[str], *, n_jobs: int = -1) -> list[str]:
+    """Extract space-separated toneless pinyin for CJK characters via Zig."""
+    return _run_zh_text_batch("nina_pinyin_batch", texts, n_jobs=n_jobs)
 
 
 class ZigHashingVectorizer(TransformerMixin, BaseEstimator):

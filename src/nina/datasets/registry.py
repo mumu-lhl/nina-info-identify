@@ -152,6 +152,32 @@ DATASETS: dict[str, DatasetSpec] = {
         license="Academic / GitHub public",
         homepage="https://github.com/1912-LJP/CCS-dataset",
     ),
+    "chifraud_zh": DatasetSpec(
+        name="chifraud_zh",
+        description=(
+            "ChiFraud (COLING 2025) Chinese web fraud & black-market text dataset "
+            "(normal vs gambling/scam/fake-card/black-loan/illegal-SIM)."
+        ),
+        parser="chifraud_zh",
+        files=(
+            DatasetFile(
+                filename="ChiFraud_train.csv",
+                url="https://raw.githubusercontent.com/xuemingxxx/ChiFraud/main/dataset/ChiFraud_train.csv",
+            ),
+            DatasetFile(
+                filename="ChiFraud_t2022.csv",
+                url="https://raw.githubusercontent.com/xuemingxxx/ChiFraud/main/dataset/ChiFraud_t2022.csv",
+            ),
+            DatasetFile(
+                filename="ChiFraud_t2023.csv",
+                url="https://raw.githubusercontent.com/xuemingxxx/ChiFraud/main/dataset/ChiFraud_t2023.csv",
+            ),
+        ),
+        domain="chat",
+        language_hint="zh",
+        license="Academic / GitHub public (COLING 2025)",
+        homepage="https://github.com/xuemingxxx/ChiFraud",
+    ),
     "locuoco_email_300k": DatasetSpec(
         name="locuoco_email_300k",
         description="Large-scale unified ham/phish/spam email dataset (~250k+ rows, ~630 MB).",

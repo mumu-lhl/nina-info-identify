@@ -11,13 +11,15 @@ from nina.models.zig_vec import (
     is_zig_available,
     tfidf_fit_vocab,
     tfidf_transform_csr,
+    zig_pinyin_batch,
+    zig_zh_norm_batch,
 )
 from nina.predict import NinaPredictor
 from nina.tasks import get_task
 from nina.train import train_task
 from nina.types import DatasetRecord
 
-pytestmark = pytest.mark.skipif(not is_zig_available(), reason="libnina_vec.so not built")
+pytestmark = pytest.mark.skipif(not is_zig_available(), reason="libnina_native.so not built")
 
 
 def _synthetic_splits() -> dict[str, list[DatasetRecord]]:
@@ -165,3 +167,28 @@ def test_zig_tfidf_train_save_load_predict(tmp_path: Path) -> None:
     predictor = NinaPredictor.from_run(run_dir)
     assert predictor.predict_one("恭喜中奖 5000元 点击 https://win.example.com").label == "spam"
     assert predictor.predict_one("明天上午会议讨论项目进度，请带好资料").label == "ham"
+
+
+def test_zig_zh_norm_and_pinyin_equivalence_and_determinism() -> None:
+    assert is_zig_available(min_version=3)
+    texts = [
+        "免費領取①萬·元",
+        "加薇信联系我们",
+        "加微信联系我们",
+        "Hello world 123",
+        "",
+    ] * 150
+    zn1 = zig_zh_norm_batch(texts, n_jobs=1)
+    zn4 = zig_zh_norm_batch(texts, n_jobs=4)
+    assert zn1 == zn4
+    assert zn1[0] == "免费领取1万元"
+    assert zn1[3] == "Hello world 123"
+    assert zn1[4] == ""
+
+    py1 = zig_pinyin_batch(texts, n_jobs=1)
+    py4 = zig_pinyin_batch(texts, n_jobs=4)
+    assert py1 == py4
+    # Homophones must map identically to the same pinyin string.
+    assert py1[1] == py1[2]
+    assert "wei xin" in py1[1]
+    assert py1[3] == ""

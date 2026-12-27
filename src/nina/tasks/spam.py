@@ -29,6 +29,16 @@ SPAM_TASK = register_task(
                 "olivi9_zh_chat",
                 "ccs_zh_sms",
             ),
+            "chifraud": (
+                "uci_sms_spam",
+                "enron_spam",
+                "spamassassin",
+                "telegram_spam_ham_en",
+                "trec06c",
+                "olivi9_zh_chat",
+                "ccs_zh_sms",
+                "chifraud_zh",
+            ),
             "full": (
                 "uci_sms_spam",
                 "enron_spam",

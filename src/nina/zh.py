@@ -98,10 +98,13 @@ def text_to_pinyin(text: str) -> str:
 
 
 def normalize_zh_batch(texts: list[str], *, n_jobs: int = -1) -> list[str]:
-    """Batch traditional-to-simplified + confusable folding."""
+    """Batch traditional-to-simplified + confusable folding (Zig v3 fast path)."""
     if not texts:
         return []
-    # Validate dependency once up front before spawning workers.
+    from nina.models.zig_vec import is_zig_available, zig_zh_norm_batch
+
+    if is_zig_available(min_version=3):
+        return zig_zh_norm_batch(texts, n_jobs=n_jobs)
     _get_opencc()
     workers = os.cpu_count() or 1 if n_jobs == -1 else max(1, n_jobs)
     if workers <= 1 or len(texts) < 4000:
@@ -122,9 +125,13 @@ def _normalize_chunk(chunk: list[str]) -> list[str]:
 
 
 def pinyin_batch(texts: list[str], *, n_jobs: int = -1) -> list[str]:
-    """Batch conversion of CJK text runs into toneless pinyin strings."""
+    """Batch conversion of CJK text runs into toneless pinyin strings (Zig v3 fast path)."""
     if not texts:
         return []
+    from nina.models.zig_vec import is_zig_available, zig_pinyin_batch
+
+    if is_zig_available(min_version=3):
+        return zig_pinyin_batch(texts, n_jobs=n_jobs)
     _get_pinyin_fn()
     workers = os.cpu_count() or 1 if n_jobs == -1 else max(1, n_jobs)
     if workers <= 1 or len(texts) < 4000:
