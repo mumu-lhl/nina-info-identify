@@ -100,3 +100,54 @@ def test_train_save_load_predict_roundtrip(tmp_path: Path) -> None:
         ]
     )
     assert rc == 0
+
+
+def test_feature_cache_and_hashing_vectorizer(tmp_path: Path) -> None:
+    import json
+
+    processed_root = tmp_path / "processed"
+    artifacts_root = tmp_path / "artifacts"
+    cache_root = tmp_path / "cache"
+    splits = _make_synthetic_records()
+    for split, recs in splits.items():
+        write_jsonl(processed_root / "spam" / f"{split}.jsonl", recs)
+
+    task = get_task("spam")
+    # First run populates cache with hashing vectorizer (char 2,3 + max_chars).
+    run1 = train_task(
+        task,
+        processed_root=processed_root,
+        artifacts_root=artifacts_root,
+        cache_root=cache_root,
+        vectorizer_kind="hashing",
+        char_ngram_range=(2, 3),
+        max_chars=500,
+        hashing_features=2**12,
+        backends=("logreg",),
+        n_jobs=1,
+        log=lambda _msg: None,
+    )
+    report1 = json.loads((run1 / "eval_report.json").read_text(encoding="utf-8"))
+    assert report1["cache_hit"] is False
+    assert report1["vectorizer_kind"] == "hashing"
+
+    # Second run reuses cached sparse matrices.
+    run2 = train_task(
+        task,
+        processed_root=processed_root,
+        artifacts_root=artifacts_root,
+        cache_root=cache_root,
+        vectorizer_kind="hashing",
+        char_ngram_range=(2, 3),
+        max_chars=500,
+        hashing_features=2**12,
+        backends=("sgd_logreg",),
+        n_jobs=1,
+        log=lambda _msg: None,
+    )
+    report2 = json.loads((run2 / "eval_report.json").read_text(encoding="utf-8"))
+    assert report2["cache_hit"] is True
+
+    predictor = NinaPredictor.from_run(run2)
+    assert predictor.predict_one("恭喜中奖 5000元 点击 https://win.example.com").label == "spam"
+    assert predictor.predict_one("明天上午会议讨论项目进度，请带好资料").label == "ham"

@@ -11,7 +11,7 @@ from typing import Any
 from nina.datasets.prepare import load_jsonl, prepare_task_datasets
 from nina.datasets.registry import list_dataset_specs
 from nina.eval import evaluate_predictions
-from nina.models.tfidf_linear import SUPPORTED_BACKENDS
+from nina.models.tfidf_linear import SUPPORTED_BACKENDS, SUPPORTED_VECTORIZERS
 from nina.predict import NinaPredictor, resolve_latest_run
 from nina.tasks import get_task, list_tasks
 from nina.train import train_task
@@ -58,6 +58,13 @@ def _cmd_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_ngram_range(raw: str) -> tuple[int, int]:
+    parts = [int(x.strip()) for x in raw.split(",")]
+    if len(parts) != 2 or parts[0] < 1 or parts[1] < parts[0]:
+        raise ValueError(f"Invalid ngram range {raw!r}; expected e.g. '2,4'")
+    return (parts[0], parts[1])
+
+
 def _cmd_train(args: argparse.Namespace) -> int:
     task = get_task(args.task)
     backends = tuple(x.strip() for x in args.backends.split(",") if x.strip())
@@ -65,7 +72,13 @@ def _cmd_train(args: argparse.Namespace) -> int:
         task,
         processed_root=Path(args.processed_dir),
         artifacts_root=Path(args.artifacts_dir),
+        cache_root=Path(args.cache_dir),
+        use_cache=not args.no_cache,
         backends=backends,
+        vectorizer_kind=args.vectorizer,
+        char_ngram_range=_parse_ngram_range(args.char_ngram),
+        max_chars=args.max_chars,
+        n_jobs=args.n_jobs,
         target_precision=args.target_precision,
         seed=args.seed,
         cross_source=args.cross_source,
@@ -185,6 +198,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--backends",
         default=",".join(SUPPORTED_BACKENDS),
         help="Comma-separated backends to compare.",
+    )
+    p_train.add_argument(
+        "--vectorizer",
+        default="tfidf",
+        choices=list(SUPPORTED_VECTORIZERS),
+        help="Feature vectorizer: tfidf (interpretable) or hashing (parallel, low RAM).",
+    )
+    p_train.add_argument(
+        "--char-ngram",
+        default="2,4",
+        help="Character n-gram range, e.g. '2,4' or faster '2,3'.",
+    )
+    p_train.add_argument(
+        "--max-chars",
+        type=int,
+        default=0,
+        help="Optional text truncation length before vectorizing (0 = no extra cap).",
+    )
+    p_train.add_argument("--cache-dir", default="data/cache")
+    p_train.add_argument("--no-cache", action="store_true", help="Disable feature matrix cache.")
+    p_train.add_argument(
+        "--n-jobs",
+        type=int,
+        default=-1,
+        help="Parallel worker processes for hashing vectorizer (-1 = all CPUs).",
     )
     p_train.add_argument("--target-precision", type=float, default=None)
     p_train.add_argument("--seed", type=int, default=42)
