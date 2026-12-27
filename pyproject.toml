@@ -12,6 +12,15 @@ dependencies = [
     "skops>=0.11",
 ]
 
+[project.optional-dependencies]
+zh = [
+    "opencc-python-reimplemented>=0.1.7",
+    "pypinyin>=0.56",
+]
+semantic = [
+    "model2vec>=0.13",
+]
+
 [project.scripts]
 nina = "nina.cli:main"
 

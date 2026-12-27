@@ -8,14 +8,24 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from nina.datasets.prepare import load_jsonl, prepare_task_datasets
 from nina.datasets.registry import list_dataset_specs
-from nina.eval import evaluate_predictions
+from nina.eval import binary_metrics, evaluate_predictions, select_recommended_threshold
+from nina.feedback import (
+    apply_feedback_with_gate,
+    feedback_summary,
+    list_feedback,
+    log_grayzone_sample,
+    record_feedback,
+)
+from nina.models.semantic import DEFAULT_MODEL2VEC_NAME
 from nina.models.tfidf_linear import SUPPORTED_BACKENDS, SUPPORTED_VECTORIZERS
 from nina.models.zig_vec import build_zig_library, is_zig_available
 from nina.predict import NinaPredictor, resolve_latest_run
 from nina.tasks import get_task, list_tasks
-from nina.train import train_task
+from nina.train import SUPPORTED_SOURCE_WEIGHTINGS, train_task
 
 
 def _resolve_run_dir(args: argparse.Namespace) -> Path:
@@ -77,8 +87,15 @@ def _cmd_train(args: argparse.Namespace) -> int:
         use_cache=not args.no_cache,
         backends=backends,
         vectorizer_kind=args.vectorizer,
+        use_sparse=not args.no_sparse,
         char_ngram_range=_parse_ngram_range(args.char_ngram),
         max_chars=args.max_chars,
+        use_zh_norm=args.zh_norm,
+        use_pinyin=args.pinyin,
+        use_model2vec=args.model2vec,
+        model2vec_name=args.m2v_model,
+        model2vec_weight=args.m2v_weight,
+        source_weighting=args.source_weighting,
         n_jobs=args.n_jobs,
         target_precision=args.target_precision,
         seed=args.seed,
@@ -130,7 +147,24 @@ def _cmd_predict(args: argparse.Namespace) -> int:
         if raw.strip():
             items.append((raw, args.subject or ""))
 
-    preds = predictor.predict_batch(items, threshold=args.threshold)
+    preds = predictor.predict_batch(
+        items,
+        threshold=args.threshold,
+        source=args.source,
+        domain=args.domain,
+    )
+    if args.log_grayzone:
+        lo, hi = (float(x) for x in args.grayzone_range.split(","))
+        for (text, subj), pred in zip(items, preds, strict=True):
+            if lo <= pred.score <= hi:
+                log_grayzone_sample(
+                    args.task,
+                    text=text,
+                    subject=subj,
+                    score=pred.score,
+                    threshold=pred.threshold,
+                    label=pred.label,
+                )
     if args.json:
         payload: Any = [p.to_dict() for p in preds] if len(preds) != 1 else preds[0].to_dict()
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -157,6 +191,111 @@ def _cmd_errors(args: argparse.Namespace) -> int:
                 f"  [{item['source']}/{item['language']}] score={item['score']:.4f} "
                 f"true={item['true_label']} | {item['text_preview']}"
             )
+    return 0
+
+
+def _cmd_feedback(args: argparse.Namespace) -> int:
+    task = get_task(args.task)
+    action = args.feedback_action
+    fb_root = Path(args.feedback_dir)
+    if action == "add":
+        rec = record_feedback(
+            task,
+            text=args.text,
+            label=args.label,
+            subject=args.subject or "",
+            source=args.source,
+            domain=args.domain,
+            note=args.note or "",
+            feedback_root=fb_root,
+        )
+        print(json.dumps(rec.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+    if action == "list":
+        summary = feedback_summary(task.name, feedback_root=fb_root)
+        recent = list_feedback(task.name, feedback_root=fb_root)[-args.limit :]
+        print(
+            json.dumps(
+                {
+                    "summary": summary,
+                    "recent": [
+                        {
+                            "id": r.id,
+                            "label": r.label,
+                            "source": r.source,
+                            "language": r.language,
+                            "text_preview": r.text[:120],
+                        }
+                        for r in recent
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    if action == "apply":
+        result = apply_feedback_with_gate(
+            task,
+            processed_root=Path(args.processed_dir),
+            artifacts_root=Path(args.artifacts_dir),
+            feedback_root=fb_root,
+            cache_root=Path(args.cache_dir),
+            vectorizer_kind=args.vectorizer,
+            backend=args.backend,
+            feedback_repeat=args.repeat,
+            target_precision=args.target_precision,
+            max_f1_drop=args.max_f1_drop,
+            min_precision_floor=args.min_precision_floor,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["promoted"] else 2
+    raise ValueError(f"Unknown feedback action: {action!r}")
+
+
+def _cmd_calibrate(args: argparse.Namespace) -> int:
+    run_dir = _resolve_run_dir(args)
+    predictor = NinaPredictor.from_run(run_dir)
+    records = load_jsonl(Path(args.file))
+    if not records:
+        raise ValueError(f"No records found in {args.file}")
+    scores = predictor.backend.predict_positive_scores([r.text for r in records])
+    y_true = np.array(
+        [1 if r.label == predictor.positive_label else 0 for r in records],
+        dtype=np.int32,
+    )
+    y_score = np.array(scores, dtype=np.float64)
+    thr, strategy = select_recommended_threshold(
+        y_true, y_score, target_precision=args.target_precision
+    )
+    before = binary_metrics(y_true, y_score, threshold=predictor.default_threshold)
+    after = binary_metrics(y_true, y_score, threshold=thr)
+    payload = {
+        "run_dir": str(run_dir),
+        "target_name": args.target_name,
+        "target_precision": args.target_precision,
+        "threshold": round(thr, 6),
+        "strategy": strategy,
+        "before": before,
+        "after": after,
+    }
+    if args.save and args.target_name:
+        manifest_path = run_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest.setdefault("source_thresholds", {})[args.target_name] = {
+            "threshold": round(thr, 6),
+            "strategy": strategy,
+            "support": len(records),
+            "precision": after["precision"],
+            "recall": after["recall"],
+            "f1": after["f1"],
+        }
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        payload["saved_to_manifest"] = True
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -231,6 +370,34 @@ def build_parser() -> argparse.ArgumentParser:
         default=-1,
         help="Parallel worker processes for hashing vectorizer (-1 = all CPUs).",
     )
+    p_train.add_argument(
+        "--no-sparse",
+        action="store_true",
+        help="Disable sparse char/word vectorizer (use with --model2vec for pure semantic).",
+    )
+    p_train.add_argument(
+        "--zh-norm",
+        action="store_true",
+        help="Enable traditional->simplified and confusable Chinese normalization.",
+    )
+    p_train.add_argument(
+        "--pinyin",
+        action="store_true",
+        help="Add toneless pinyin n-gram channel for Chinese homophone robustness.",
+    )
+    p_train.add_argument(
+        "--model2vec",
+        action="store_true",
+        help="Add static multilingual embeddings via model2vec (Rust).",
+    )
+    p_train.add_argument("--m2v-model", default=DEFAULT_MODEL2VEC_NAME)
+    p_train.add_argument("--m2v-weight", type=float, default=1.0)
+    p_train.add_argument(
+        "--source-weighting",
+        default="none",
+        choices=list(SUPPORTED_SOURCE_WEIGHTINGS),
+        help="Per-source sample weighting: none | sqrt | balanced.",
+    )
     p_train.add_argument("--target-precision", type=float, default=None)
     p_train.add_argument("--seed", type=int, default=42)
     p_train.add_argument(
@@ -257,6 +424,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_pred.add_argument("--subject", help="Optional email subject.")
     p_pred.add_argument("--file", help="Path to text or JSONL file.")
     p_pred.add_argument("--threshold", type=float, default=None)
+    p_pred.add_argument("--source", help="Use source-calibrated threshold if stored in manifest.")
+    p_pred.add_argument("--domain", help="Use domain-calibrated threshold if stored in manifest.")
+    p_pred.add_argument(
+        "--log-grayzone",
+        action="store_true",
+        help="Log uncertain predictions to data/feedback/<task>_grayzone.jsonl.",
+    )
+    p_pred.add_argument("--grayzone-range", default="0.25,0.75")
     p_pred.add_argument("--json", action="store_true", help="Output JSON.")
     p_pred.set_defaults(func=_cmd_predict)
 
@@ -271,6 +446,56 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_err.add_argument("--limit", type=int, default=15)
     p_err.set_defaults(func=_cmd_errors)
+
+    p_fb = sub.add_parser("feedback", help="Record manual corrections and safely retrain.")
+    p_fb_sub = p_fb.add_subparsers(dest="feedback_action", required=True)
+
+    p_fb_add = p_fb_sub.add_parser("add", help="Add a user-corrected sample.")
+    p_fb_add.add_argument("--task", default="spam")
+    p_fb_add.add_argument("--text", required=True)
+    p_fb_add.add_argument("--subject", default="")
+    p_fb_add.add_argument("--label", required=True)
+    p_fb_add.add_argument("--source", default="user_feedback")
+    p_fb_add.add_argument("--domain", default="general")
+    p_fb_add.add_argument("--note", default="")
+    p_fb_add.add_argument("--feedback-dir", default="data/feedback")
+    p_fb_add.set_defaults(func=_cmd_feedback)
+
+    p_fb_list = p_fb_sub.add_parser("list", help="List queued user corrections.")
+    p_fb_list.add_argument("--task", default="spam")
+    p_fb_list.add_argument("--feedback-dir", default="data/feedback")
+    p_fb_list.add_argument("--limit", type=int, default=20)
+    p_fb_list.set_defaults(func=_cmd_feedback)
+
+    p_fb_apply = p_fb_sub.add_parser(
+        "apply", help="Merge corrections, retrain, and promote only if regression gate passes."
+    )
+    p_fb_apply.add_argument("--task", default="spam")
+    p_fb_apply.add_argument("--processed-dir", default="data/processed")
+    p_fb_apply.add_argument("--artifacts-dir", default="artifacts")
+    p_fb_apply.add_argument("--feedback-dir", default="data/feedback")
+    p_fb_apply.add_argument("--cache-dir", default="data/cache")
+    p_fb_apply.add_argument(
+        "--vectorizer",
+        default="zig_tfidf",
+        choices=list(SUPPORTED_VECTORIZERS),
+    )
+    p_fb_apply.add_argument("--backend", default="logreg", choices=list(SUPPORTED_BACKENDS))
+    p_fb_apply.add_argument("--repeat", type=int, default=3)
+    p_fb_apply.add_argument("--target-precision", type=float, default=None)
+    p_fb_apply.add_argument("--max-f1-drop", type=float, default=0.005)
+    p_fb_apply.add_argument("--min-precision-floor", type=float, default=0.96)
+    p_fb_apply.set_defaults(func=_cmd_feedback)
+
+    p_cal = sub.add_parser("calibrate", help="Recalibrate threshold on target-domain JSONL.")
+    p_cal.add_argument("--task", default="spam")
+    p_cal.add_argument("--run", help="Specific run directory (defaults to latest).")
+    p_cal.add_argument("--artifacts-dir", default="artifacts")
+    p_cal.add_argument("--file", required=True, help="Labeled target-domain JSONL file.")
+    p_cal.add_argument("--target-name", help="Source/domain name to save in manifest.")
+    p_cal.add_argument("--target-precision", type=float, default=0.98)
+    p_cal.add_argument("--save", action="store_true", help="Persist threshold into manifest.json.")
+    p_cal.set_defaults(func=_cmd_calibrate)
 
     p_build = sub.add_parser("build-native", help="Compile optional Zig acceleration library.")
     p_build.set_defaults(func=_cmd_build_native)

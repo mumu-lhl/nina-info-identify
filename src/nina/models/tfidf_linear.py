@@ -17,10 +17,10 @@ from sklearn.naive_bayes import ComplementNB
 from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.svm import LinearSVC
 
-from nina.models.zig_vec import ZigHashingVectorizer
+from nina.models.zig_vec import ZigHashingVectorizer, ZigTfidfVectorizer
 
 SUPPORTED_BACKENDS = ("logreg", "linear_svc_cal", "complement_nb", "sgd_logreg")
-SUPPORTED_VECTORIZERS = ("tfidf", "hashing", "zig_hashing")
+SUPPORTED_VECTORIZERS = ("tfidf", "hashing", "zig_hashing", "zig_tfidf")
 
 
 def build_vectorizer(
@@ -34,7 +34,7 @@ def build_vectorizer(
     min_df: int = 3,
     max_chars: int = 0,
     n_jobs: int = -1,
-) -> FeatureUnion | Pipeline:
+) -> FeatureUnion | Pipeline | ZigTfidfVectorizer:
     """Create a pure-sklearn or Zig-accelerated multilingual char + word vectorizer.
 
     Supports:
@@ -132,13 +132,22 @@ def build_vectorizer(
                 ("tfidf", TfidfTransformer(sublinear_tf=True)),
             ]
         )
+    if vectorizer_kind == "zig_tfidf":
+        return ZigTfidfVectorizer(
+            char_ngram_range=char_ngram_range,
+            word_ngram_range=word_ngram_range,
+            min_df=min_df,
+            max_features=max_char_features + max_word_features,
+            max_chars=max_chars,
+            n_jobs=n_jobs,
+        )
     raise ValueError(
         f"Unknown vectorizer_kind {vectorizer_kind!r}. Supported: {SUPPORTED_VECTORIZERS}"
     )
 
 
 def fit_transform_splits(
-    vectorizer: FeatureUnion | Pipeline,
+    vectorizer: FeatureUnion | Pipeline | ZigTfidfVectorizer,
     vectorizer_kind: str,
     x_train: list[str],
     x_val: list[str],
@@ -262,7 +271,7 @@ class TfidfLinearBackend:
         backend_name: str,
         labels: tuple[str, ...],
         positive_label: str,
-        vectorizer: FeatureUnion | Pipeline,
+        vectorizer: FeatureUnion | Pipeline | ZigTfidfVectorizer,
         estimator: Any,
         *,
         vectorizer_kind: str = "tfidf",

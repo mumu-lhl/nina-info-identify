@@ -6,7 +6,12 @@ import numpy as np
 import pytest
 
 from nina.datasets.prepare import write_jsonl
-from nina.models.zig_vec import hash_batch_to_csr, is_zig_available
+from nina.models.zig_vec import (
+    hash_batch_to_csr,
+    is_zig_available,
+    tfidf_fit_vocab,
+    tfidf_transform_csr,
+)
 from nina.predict import NinaPredictor
 from nina.tasks import get_task
 from nina.train import train_task
@@ -102,6 +107,57 @@ def test_zig_hashing_train_save_load_predict(tmp_path: Path) -> None:
         vectorizer_kind="zig_hashing",
         char_ngram_range=(2, 4),
         hashing_features=2**14,
+        backends=("logreg",),
+        n_jobs=2,
+        log=lambda _msg: None,
+    )
+    predictor = NinaPredictor.from_run(run_dir)
+    assert predictor.predict_one("恭喜中奖 5000元 点击 https://win.example.com").label == "spam"
+    assert predictor.predict_one("明天上午会议讨论项目进度，请带好资料").label == "ham"
+
+
+def test_zig_true_tfidf_min_df_l2_norm_and_determinism() -> None:
+    assert is_zig_available(min_version=2)
+    texts = [
+        "恭喜您中奖 免费领取 点击链接 领取奖品",
+        "恭喜您中奖 免费领取 联系客服 领取现金",
+        "明天上午开会讨论项目进度 请带好资料",
+        "明天上午开会讨论需求评审 请准时参加",
+        "独一无二的罕见词汇 xyzzyqwerty",
+    ] * 120
+    vh1, vi1 = tfidf_fit_vocab(texts, char_ngram_range=(2, 4), min_df=5, max_features=200, n_jobs=1)
+    vh4, vi4 = tfidf_fit_vocab(texts, char_ngram_range=(2, 4), min_df=5, max_features=200, n_jobs=4)
+    assert 0 < len(vh1) <= 200
+    assert np.array_equal(vh1, vh4)
+    assert np.array_equal(vi1, vi4)
+
+    m1 = tfidf_transform_csr(texts, vh1, vi1, char_ngram_range=(2, 4), n_jobs=1)
+    m4 = tfidf_transform_csr(texts, vh4, vi4, char_ngram_range=(2, 4), n_jobs=4)
+    assert m1.has_sorted_indices
+    assert np.array_equal(m1.indptr, m4.indptr)
+    assert np.array_equal(m1.indices, m4.indices)
+    assert np.allclose(m1.data, m4.data, atol=1e-6)
+    # Every non-empty row should be L2 normalized to ~1.0.
+    norms = np.sqrt(np.asarray(m1.multiply(m1).sum(axis=1)).ravel())
+    nonzero = norms > 0
+    assert np.allclose(norms[nonzero], 1.0, atol=1e-5)
+
+
+def test_zig_tfidf_train_save_load_predict(tmp_path: Path) -> None:
+    processed_root = tmp_path / "processed"
+    artifacts_root = tmp_path / "artifacts"
+    cache_root = tmp_path / "cache"
+    for split, recs in _synthetic_splits().items():
+        write_jsonl(processed_root / "spam" / f"{split}.jsonl", recs)
+
+    run_dir = train_task(
+        get_task("spam"),
+        processed_root=processed_root,
+        artifacts_root=artifacts_root,
+        cache_root=cache_root,
+        vectorizer_kind="zig_tfidf",
+        char_ngram_range=(2, 4),
+        min_df=2,
         backends=("logreg",),
         n_jobs=2,
         log=lambda _msg: None,

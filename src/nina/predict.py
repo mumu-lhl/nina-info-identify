@@ -37,6 +37,29 @@ class NinaPredictor:
             or next(lbl for lbl in self.labels if lbl != self.positive_label)
         )
         self.default_threshold: float = float(manifest["threshold"])
+        self.source_thresholds: dict[str, float] = {
+            str(k): float(v["threshold"] if isinstance(v, dict) else v)
+            for k, v in (manifest.get("source_thresholds") or {}).items()
+        }
+        self.domain_thresholds: dict[str, float] = {
+            str(k): float(v["threshold"] if isinstance(v, dict) else v)
+            for k, v in (manifest.get("domain_thresholds") or {}).items()
+        }
+
+    def resolve_threshold(
+        self,
+        *,
+        threshold: float | None = None,
+        source: str | None = None,
+        domain: str | None = None,
+    ) -> float:
+        if threshold is not None:
+            return threshold
+        if source and source in self.source_thresholds:
+            return self.source_thresholds[source]
+        if domain and domain in self.domain_thresholds:
+            return self.domain_thresholds[domain]
+        return self.default_threshold
 
     @classmethod
     def from_run(cls, run_dir: Path) -> NinaPredictor:
@@ -68,9 +91,11 @@ class NinaPredictor:
         items: list[tuple[str, str]],
         *,
         threshold: float | None = None,
+        source: str | None = None,
+        domain: str | None = None,
     ) -> list[Prediction]:
         """Predict a batch of (text, subject) pairs."""
-        thr = self.default_threshold if threshold is None else threshold
+        thr = self.resolve_threshold(threshold=threshold, source=source, domain=domain)
         normalized = [normalize_text(text, subject=subject) for text, subject in items]
         scores = self.backend.predict_positive_scores(normalized)
         results: list[Prediction] = []
@@ -99,5 +124,9 @@ class NinaPredictor:
         *,
         subject: str = "",
         threshold: float | None = None,
+        source: str | None = None,
+        domain: str | None = None,
     ) -> Prediction:
-        return self.predict_batch([(text, subject)], threshold=threshold)[0]
+        return self.predict_batch(
+            [(text, subject)], threshold=threshold, source=source, domain=domain
+        )[0]

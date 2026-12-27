@@ -193,6 +193,51 @@ def evaluate_predictions(
     return report
 
 
+def compute_group_thresholds(
+    records: list[DatasetRecord],
+    scores: list[float],
+    *,
+    positive_label: str,
+    target_precision: float = 0.98,
+    min_support: int = 100,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Compute per-source and per-domain recommended thresholds."""
+    y_true = np.array([1 if r.label == positive_label else 0 for r in records], dtype=np.int32)
+    y_score = np.array(scores, dtype=np.float64)
+
+    by_source: dict[str, list[int]] = defaultdict(list)
+    by_domain: dict[str, list[int]] = defaultdict(list)
+    for i, rec in enumerate(records):
+        by_source[rec.source].append(i)
+        by_domain[rec.domain].append(i)
+
+    def _fit_group(index_map: dict[str, list[int]]) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for name, idxs in sorted(index_map.items()):
+            if len(idxs) < min_support:
+                continue
+            gt = y_true[idxs]
+            if int(gt.sum()) == 0 or int(gt.sum()) == len(gt):
+                continue
+            gs = y_score[idxs]
+            thr, strategy = select_recommended_threshold(gt, gs, target_precision=target_precision)
+            metrics = binary_metrics(gt, gs, threshold=thr)
+            out[name] = {
+                "threshold": round(thr, 6),
+                "strategy": strategy,
+                "support": len(idxs),
+                "precision": metrics["precision"],
+                "recall": metrics["recall"],
+                "f1": metrics["f1"],
+            }
+        return out
+
+    return {
+        "by_source": _fit_group(by_source),
+        "by_domain": _fit_group(by_domain),
+    }
+
+
 def collect_errors(
     records: list[DatasetRecord],
     scores: list[float],
